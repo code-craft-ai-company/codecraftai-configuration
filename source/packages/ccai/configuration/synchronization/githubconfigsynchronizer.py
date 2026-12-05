@@ -20,6 +20,7 @@ from urllib.parse import quote
 
 from ccai.errors.exceptions import PublishError
 
+from ccai.configuration.defaultvalues import DEFAULT_REQUEST_TIMEOUT
 from ccai.configuration.synchronization.configsynchronizerbase import ConfigSynchronizerBase
 
 GITHUB_API_VERSION = "2022-11-28"
@@ -42,9 +43,10 @@ class GithubConfigSynchronizer(ConfigSynchronizerBase):
     """
 
     scheme = "github"
-    parse_exp = re.compile(r"github://(?P<owner>[a-zA-Z\.0-9\-]+)/(?P<repo>[a-zA-Z\.0-9\-]+)/(?P<leaf>[\S]+)")
+    parse_exp = re.compile(r"github://(?P<owner>[a-zA-Z\.0-9_\-]+)/(?P<repo>[a-zA-Z\.0-9_\-]+)/(?P<leaf>[\S]+)")
 
-    def __init__(self, storage_uri: str, owner: str, repo: str, leaf: str, branch: str = DEFAULT_GITHUB_CONFIG_BRANCH):
+    def __init__(self, storage_uri: str, owner: str, repo: str, leaf: str, branch: str = DEFAULT_GITHUB_CONFIG_BRANCH,
+                 timeout: Union[float, Tuple[float, float]] = DEFAULT_REQUEST_TIMEOUT):
         """
             Initializes a GitHub based configuration synchronizer.
 
@@ -53,6 +55,7 @@ class GithubConfigSynchronizer(ConfigSynchronizerBase):
             :param repo: Repository name.
             :param leaf: Base path for configuration files inside the repository.
             :param branch: The branch that configurations are published to and retrieved from.
+            :param timeout: The ``(connect, read)`` timeout in seconds for each GitHub API request.
         """
         super().__init__(storage_uri)
 
@@ -60,21 +63,23 @@ class GithubConfigSynchronizer(ConfigSynchronizerBase):
         self._repo = repo
         self._leaf = leaf
         self._branch = branch
+        self._timeout = timeout
         return
 
     @classmethod
-    def parse(cls, uri: str) -> Union[None, "GithubConfigSynchronizer"]:
+    def parse(cls, uri: str, timeout: Union[float, Tuple[float, float]] = DEFAULT_REQUEST_TIMEOUT) -> Union[None, "GithubConfigSynchronizer"]:
         """
             Parses a GitHub synchronizer URI.
 
             :param uri: URI to parse.
+            :param timeout: The ``(connect, read)`` timeout in seconds for each GitHub API request.
 
             :returns: A :class:`GithubConfigSynchronizer` instance or ``None``.
         """
 
         rtnobj = None
 
-        mobj = cls.parse_exp.match(uri)
+        mobj = cls.parse_exp.fullmatch(uri)
         if mobj is not None:
             matchinfo = mobj.groupdict()
 
@@ -82,7 +87,7 @@ class GithubConfigSynchronizer(ConfigSynchronizerBase):
             repo = matchinfo["repo"]
             leaf = matchinfo["leaf"]
 
-            rtnobj = GithubConfigSynchronizer(uri, owner, repo, leaf)
+            rtnobj = GithubConfigSynchronizer(uri, owner, repo, leaf, timeout=timeout)
 
         return rtnobj
 
@@ -157,7 +162,7 @@ class GithubConfigSynchronizer(ConfigSynchronizerBase):
 
         # Step 1 - Get a reference to the head revision 
         ref_url = f"https://api.github.com/repos/{self._owner}/{self._repo}/git/ref/{ref}"
-        resp: requests.Response = requests.get(ref_url, headers=headers)
+        resp: requests.Response = requests.get(ref_url, headers=headers, timeout=self._timeout)
         if resp.status_code != HTTPStatus.OK:
             errmsg = f"Failed to get a reference to branch. ref={ref}"
             raise PublishError(errmsg)
@@ -168,7 +173,7 @@ class GithubConfigSynchronizer(ConfigSynchronizerBase):
         top_commit_url = ref_obj["url"]
 
         # Step 2 - Get the top commit info
-        resp: requests.Response = requests.get(top_commit_url, headers=headers)
+        resp: requests.Response = requests.get(top_commit_url, headers=headers, timeout=self._timeout)
         if resp.status_code != HTTPStatus.OK:
             errmsg = f"Failed to get the top commit for branch. ref={ref}"
             raise PublishError(errmsg)
@@ -198,7 +203,7 @@ class GithubConfigSynchronizer(ConfigSynchronizerBase):
 
         # GitHub "create a blob" (POST .../git/blobs) responds with 201 Created.
         blobs_post_url = f"https://api.github.com/repos/{self._owner}/{self._repo}/git/blobs"
-        resp: requests.Response = requests.post(blobs_post_url, headers=headers, json=blob_info)
+        resp: requests.Response = requests.post(blobs_post_url, headers=headers, json=blob_info, timeout=self._timeout)
         if resp.status_code != HTTPStatus.CREATED:
             errmsg = f"Failed to post a blob for config. config_name={config_name}"
             raise PublishError(errmsg)
@@ -207,7 +212,7 @@ class GithubConfigSynchronizer(ConfigSynchronizerBase):
         blob_sha = blob_info["sha"]
 
         # Step 4 - Get a hold of the tree of the top commit
-        resp: requests.Response = requests.get(commit_tree_url, headers=headers)
+        resp: requests.Response = requests.get(commit_tree_url, headers=headers, timeout=self._timeout)
         if resp.status_code != HTTPStatus.OK:
             errmsg = f"Failed to get the tree associated with the top commit for branch. ref={ref}"
             raise PublishError(errmsg)
@@ -229,7 +234,7 @@ class GithubConfigSynchronizer(ConfigSynchronizerBase):
         }
 
         create_commit_tree_url = f"https://api.github.com/repos/{self._owner}/{self._repo}/git/trees"
-        resp: requests.Response = requests.post(create_commit_tree_url, json=create_commit_tree_body, headers=headers)
+        resp: requests.Response = requests.post(create_commit_tree_url, json=create_commit_tree_body, headers=headers, timeout=self._timeout)
         if resp.status_code != HTTPStatus.CREATED:
             errmsg = f"Failed to create a commit tree for the publish commmit. config_name={config_name}"
             raise PublishError(errmsg)
@@ -247,7 +252,7 @@ class GithubConfigSynchronizer(ConfigSynchronizerBase):
         }
 
         publish_commit_url = f"https://api.github.com/repos/{self._owner}/{self._repo}/git/commits"
-        resp: requests.Response = requests.post(publish_commit_url, json=publish_commit, headers=headers)
+        resp: requests.Response = requests.post(publish_commit_url, json=publish_commit, headers=headers, timeout=self._timeout)
         if resp.status_code != HTTPStatus.CREATED:
             errmsg = f"Failed to create a configuration commit. config_name={config_name}"
             raise PublishError(errmsg)
@@ -265,7 +270,7 @@ class GithubConfigSynchronizer(ConfigSynchronizerBase):
         # GitHub "update a reference" is PATCH .../git/refs/{ref} (plural 'refs'; the singular
         # '.../git/ref/{ref}' used in Step 1 is the read-only endpoint) and responds with 200 OK.
         update_ref_url = f"https://api.github.com/repos/{self._owner}/{self._repo}/git/refs/{ref}"
-        resp: requests.Response = requests.patch(update_ref_url, json=move_head_body, headers=headers)
+        resp: requests.Response = requests.patch(update_ref_url, json=move_head_body, headers=headers, timeout=self._timeout)
         if resp.status_code != HTTPStatus.OK:
             errmsg = f"Failed to move HEAD to our commit for branch. ref={ref} config_name={config_name}"
             raise PublishError(errmsg)
@@ -292,7 +297,11 @@ class GithubConfigSynchronizer(ConfigSynchronizerBase):
 
         headers = self._create_request_headers(credentials)
 
+        # Look for '.yaml', then '.yml' (the order DirectorySource uses), then '.json'.
         yaml_content = self._retrieve_repository_file(venue, user, config_class, config_name, "yaml", headers)
+        if yaml_content is None:
+            yaml_content = self._retrieve_repository_file(venue, user, config_class, config_name, "yml", headers)
+
         if yaml_content is not None:
             config_buffer = io.StringIO(yaml_content)
             config_info = yaml.safe_load(config_buffer)
@@ -316,7 +325,7 @@ class GithubConfigSynchronizer(ConfigSynchronizerBase):
             :param user: User name used to namespace the configuration.
             :param config_class: Configuration class folder name.
             :param config_name: Name of the configuration document.
-            :param config_format: File format ``json`` or ``yaml``.
+            :param config_format: File extension ``json``, ``yaml`` or ``yml``.
             :param headers: The GitHub REST API request headers.
 
             :returns: The text content of the file or ``None`` if the file does not exist.
@@ -331,7 +340,7 @@ class GithubConfigSynchronizer(ConfigSynchronizerBase):
         quoted_branch = quote(self._branch)
         retrieve_url = f"https://api.github.com/repos/{self._owner}/{self._repo}/contents/{quoted_path}?ref={quoted_branch}"
 
-        resp: requests.Response = requests.get(retrieve_url, headers=headers)
+        resp: requests.Response = requests.get(retrieve_url, headers=headers, timeout=self._timeout)
         if resp.status_code == HTTPStatus.OK:
             content_info = resp.json()
 

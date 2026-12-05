@@ -8,6 +8,8 @@ from typing import Dict, Tuple, Union
 
 import re
 
+from urllib.parse import quote
+
 from ccai.errors.exceptions import ConfigurationError
 
 from ccai.configuration.synchronization.configsynchronizerbase import ConfigSynchronizerBase
@@ -21,12 +23,17 @@ class CouchDbConfigSynchronizer(ConfigSynchronizerBase):
 
         ..note: For couchdb, the configurations are stored in a database under a database which is a combination of the
                 the 'database prefix' declared in the storage-uri combined with the venue.  For example, 'configdb-azure'.
+                The name is lower cased and must be a legal CouchDB database name (start with a letter, then letters,
+                digits and any of ``_$()+-/``).
                 The configuration documents are stored with names based on the remaining grouping parameters.  The document
                 name consists of the '<config-class>-<user>-<config-name>'.  For example 'landscapes-myron-apod-picluster'.
     """
 
     scheme = "couchdb"
-    parse_exp = re.compile(r"couchdb://(?P<scheme>[htps]+)\+(?P<host>[a-zA-Z\.0-9\-]+)(?P<port>[:0-9]+)*/(?P<database_prefix>[a-zA-Z\.0-9\-]+)")
+    parse_exp = re.compile(r"couchdb://(?P<scheme>https|http)\+(?P<host>[a-zA-Z\.0-9\-]+)(?::(?P<port>[0-9]+))?/(?P<database_prefix>[a-zA-Z][a-zA-Z0-9_$()+\-]*)/?")
+
+    # https://docs.couchdb.org/en/stable/api/database/common.html (PUT /{db})
+    database_name_exp = re.compile(r"[a-z][a-z0-9_$()+/\-]*")
 
     def __init__(self, storage_uri: str, scheme: str, host: str, port: Union[int, None], database_prefix: str):
         """
@@ -59,7 +66,7 @@ class CouchDbConfigSynchronizer(ConfigSynchronizerBase):
 
         rtnobj = None
 
-        mobj = cls.parse_exp.match(uri)
+        mobj = cls.parse_exp.fullmatch(uri)
         if mobj is not None:
             try:
                 import couchdb
@@ -73,14 +80,39 @@ class CouchDbConfigSynchronizer(ConfigSynchronizerBase):
             host = matchinfo["host"]
 
             port = None
-            if "port" in matchinfo and matchinfo["port"] is not None:
-                port = int(matchinfo["port"].lstrip(":"))
+            if matchinfo["port"] is not None:
+                port = int(matchinfo["port"])
             
             database_prefix = matchinfo["database_prefix"]
 
             rtnobj = CouchDbConfigSynchronizer(uri, scheme, host, port, database_prefix)
 
         return rtnobj
+
+    def _create_database_uri(self, venue: str) -> str:
+        """
+            Creates the URI of the database that holds the configurations of a venue, ``<prefix>-<venue>``.
+
+            :param venue: Venue identifier for the configuration.
+
+            :returns: The database URI.
+            :raises: ConfigurationError when the database name is not a legal CouchDB database name.
+        """
+
+        database = f"{self._database_prefix}-{venue}".lower()
+        if self.database_name_exp.fullmatch(database) is None:
+            errmsg = (f"The CouchDB database name '{database}' built from the storage uri prefix and venue='{venue}' is not "
+                      "a legal CouchDB database name (a letter, then letters, digits and _$()+-/).")
+            raise ConfigurationError(errmsg)
+
+        quoted_database = quote(database, safe="")
+
+        if self._port is not None:
+            dburi = f"{self._scheme}://{self._host}:{self._port}/{quoted_database}"
+        else:
+            dburi = f"{self._scheme}://{self._host}/{quoted_database}"
+
+        return dburi
 
     def _publish_configuration(self, venue: str, user: str, config_class: str, config_name: str, config_format: str, config_info: str, credentials: Dict[str, Tuple[str, str]]):
         """
@@ -95,13 +127,7 @@ class CouchDbConfigSynchronizer(ConfigSynchronizerBase):
             :param credentials: Mapping of host to ``(user, password)`` pairs.
         """
 
-        database = f"{self._database_prefix}={venue}"
-        dburi = None
-            
-        if self._port is not None:
-            dburi = f"{self._scheme}://{self._host}:{self._port}/{database}"
-        else:
-            dburi = f"{self._scheme}://{self._host}/{database}"
+        dburi = self._create_database_uri(venue)
 
         document_name = f"{config_class}-{user}-{config_name}"
 
@@ -118,6 +144,11 @@ class CouchDbConfigSynchronizer(ConfigSynchronizerBase):
             "format": config_format,
             "config": config_info
         }
+
+        # Updating an existing document requires its current revision, otherwise CouchDB answers with a conflict.
+        existing_info = db.get(document_name)
+        if existing_info is not None and "_rev" in existing_info:
+            document_info["_rev"] = existing_info["_rev"]
 
         db.save(document_info)
 
@@ -139,13 +170,7 @@ class CouchDbConfigSynchronizer(ConfigSynchronizerBase):
         config_format = None
         config_info = None
 
-        database = f"{self._database_prefix}={venue}"
-        dburi = None
-            
-        if self._port is not None:
-            dburi = f"{self._scheme}://{self._host}:{self._port}/{database}"
-        else:
-            dburi = f"{self._scheme}://{self._host}/{database}"
+        dburi = self._create_database_uri(venue)
 
         document_name = f"{config_class}-{user}-{config_name}"
 

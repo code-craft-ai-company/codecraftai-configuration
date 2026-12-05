@@ -49,7 +49,10 @@ def establish_configuration_settings(*, name: Optional[str]=None, logger_name: O
                               settings_file=settings_file, extensions=extensions, service_name=service_name, **other)
 
         if default_configuration is not None:
-            ConfigurationDefaults.DEFAULT_CONFIGURATION = default_configuration
+            # Update the default configuration in place, the runtime configuration map may already
+            # hold a reference to this dictionary (it is created when 'configurationvariables' is imported).
+            ConfigurationDefaults.DEFAULT_CONFIGURATION.clear()
+            ConfigurationDefaults.DEFAULT_CONFIGURATION.update(default_configuration)
 
     return
 

@@ -459,6 +459,95 @@ def _validate_int(*, raw: Any, path: str, err_lines: List[str],
     return rtnval
 
 
+def _require_list(*, raw: Any, path: str, err_lines: List[str]) -> Optional[list]:
+    """
+        Asserts that ``raw`` is a list (``None`` is an empty list).  A string or a mapping is rejected
+        instead of being turned into a list of characters or keys.
+
+        :param raw: The candidate value.
+        :param path: YAML-like path used in the error message.
+        :param err_lines: Mutable list of error lines.
+
+        :returns: A copy of the list on success, ``None`` otherwise.
+    """
+    if raw is None:
+        rtnval = []
+        return rtnval
+    if not isinstance(raw, list):
+        err_lines.append(f"{path} must be a list.")
+        rtnval = None
+        return rtnval
+    rtnval = list(raw)
+    return rtnval
+
+
+def _require_dict(*, raw: Any, path: str, err_lines: List[str]) -> Optional[Dict[str, Any]]:
+    """
+        Asserts that ``raw`` is a mapping (``None`` is an empty mapping).  A list
+        is rejected instead of being passed to ``dict()``.
+
+        :param raw: The candidate value.
+        :param path: YAML-like path used in the error message.
+        :param err_lines: Mutable list of error lines.
+
+        :returns: A copy of the mapping on success, ``None`` otherwise.
+    """
+    if raw is None:
+        rtnval = {}
+        return rtnval
+    if not isinstance(raw, dict):
+        err_lines.append(f"{path} must be a mapping.")
+        rtnval = None
+        return rtnval
+    rtnval = dict(raw)
+    return rtnval
+
+
+def _require_str_list(*, raw: Any, path: str, err_lines: List[str]) -> Optional[List[str]]:
+    """
+        Asserts that ``raw`` is a list of strings (``None`` is an empty list).
+
+        :param raw: The candidate value.
+        :param path: YAML-like path used in the error message.
+        :param err_lines: Mutable list of error lines.
+
+        :returns: A copy of the list on success, ``None`` otherwise.
+    """
+    rtnval = _require_list(raw=raw, path=path, err_lines=err_lines)
+    if rtnval is not None:
+        for item_idx, item in enumerate(rtnval):
+            if not isinstance(item, str):
+                err_lines.append(f"{path}[{item_idx}]={item!r} must be a string.")
+                rtnval = None
+                break
+    return rtnval
+
+
+def _normalise_tag_list(*, raw: Any, path: str,
+                        err_lines: List[str]) -> Optional[List[Dict[str, Any]]]:
+    """
+        Normalises a ``tags`` value to the list of single-key tag dicts the
+        dataclasses declare.  Accepts that list form or a flat mapping (whose
+        items become single-key dicts, keeping the values).  ``None`` yields
+        an empty list.
+
+        :param raw: The candidate ``tags`` value.
+        :param path: YAML-like path used in the error message.
+        :param err_lines: Mutable list of error lines.
+
+        :returns: A list of single-key dicts on success, ``None`` on failure.
+    """
+    flattened = _normalise_tags(raw=raw, path=path, err_lines=err_lines)
+    if flattened is None:
+        rtnval = None
+        return rtnval
+    if isinstance(raw, list):
+        rtnval = [dict(tag_entry) for tag_entry in raw]
+        return rtnval
+    rtnval = [{key: value} for key, value in flattened.items()]
+    return rtnval
+
+
 def _normalise_tags(*, raw: Any, path: str,
                     err_lines: List[str]) -> Optional[Dict[str, Any]]:
     """
@@ -540,11 +629,16 @@ def _parse_networks(*, data: Optional[list],
         )
         if cidr is None:
             continue
+        tags = _normalise_tag_list(
+            raw=entry.get("tags"), path=f"{path}.tags", err_lines=err_lines
+        )
+        if tags is None:
+            continue
         spec = CloudNetworkSpec(
             name=entry["name"],
             cidr=cidr,
             region=entry["region"],
-            tags=list(entry.get("tags", [])),
+            tags=tags,
         )
         rtnval.append(spec)
     return rtnval
@@ -565,22 +659,23 @@ def load_cloud_subnets_block(*, data: Optional[list] = None,
             references an unknown network.
     """
     err_lines: List[str] = []
-    networks_ref = networks if networks is not None else []
+    # ``networks=None`` (a standalone load) skips the cross-reference check, an
+    # explicit list (even an empty one) is checked against.
     rtnval = _parse_subnets(
-        data=data, networks=networks_ref, err_lines=err_lines
+        data=data, networks=networks, err_lines=err_lines
     )
     _raise_if_errors(label="subnets", err_lines=err_lines)
     return rtnval
 
 
-def _parse_subnets(*, data: Optional[list], networks: List[CloudNetworkSpec],
+def _parse_subnets(*, data: Optional[list], networks: Optional[List[CloudNetworkSpec]],
                    err_lines: List[str]) -> List[CloudSubnetSpec]:
     rtnval: List[CloudSubnetSpec] = []
     raw_list = data if data is not None else []
     if not isinstance(raw_list, list):
         err_lines.append("subnets must be a list.")
         return rtnval
-    known_networks = {n.name for n in networks}
+    known_networks = {n.name for n in networks} if networks is not None else None
     for idx, entry in enumerate(raw_list):
         path = f"subnets[{idx}]"
         if not _require_mapping(entry=entry, path=path, err_lines=err_lines):
@@ -598,7 +693,7 @@ def _parse_subnets(*, data: Optional[list], networks: List[CloudNetworkSpec],
         if cidr is None:
             continue
         network_name = entry["network"]
-        if network_name not in known_networks:
+        if known_networks is not None and network_name not in known_networks:
             err_lines.append(
                 f"{path}.network={network_name!r} does not reference any "
                 f"declared networks[*].name."
@@ -629,16 +724,16 @@ def load_cloud_security_groups_block(*, data: Optional[list] = None,
         :raises: ConfigurationError when validation fails.
     """
     err_lines: List[str] = []
-    networks_ref = networks if networks is not None else []
+    # ``networks=None`` (a standalone load) skips the cross-reference check.
     rtnval = _parse_security_groups(
-        data=data, networks=networks_ref, err_lines=err_lines
+        data=data, networks=networks, err_lines=err_lines
     )
     _raise_if_errors(label="security_groups", err_lines=err_lines)
     return rtnval
 
 
 def _parse_security_groups(*, data: Optional[list],
-                           networks: List[CloudNetworkSpec],
+                           networks: Optional[List[CloudNetworkSpec]],
                            err_lines: List[str]
                            ) -> List[CloudSecurityGroupSpec]:
     rtnval: List[CloudSecurityGroupSpec] = []
@@ -646,7 +741,7 @@ def _parse_security_groups(*, data: Optional[list],
     if not isinstance(raw_list, list):
         err_lines.append("security_groups must be a list.")
         return rtnval
-    known_networks = {n.name for n in networks}
+    known_networks = {n.name for n in networks} if networks is not None else None
     for idx, entry in enumerate(raw_list):
         path = f"security_groups[{idx}]"
         if not _require_mapping(entry=entry, path=path, err_lines=err_lines):
@@ -659,7 +754,7 @@ def _parse_security_groups(*, data: Optional[list],
         ):
             continue
         network_name = entry["network"]
-        if network_name not in known_networks:
+        if known_networks is not None and network_name not in known_networks:
             err_lines.append(
                 f"{path}.network={network_name!r} does not reference any "
                 f"declared networks[*].name."
@@ -704,8 +799,12 @@ def _parse_sg_rules(*, raw: Any, path: str,
             err_lines=err_lines,
         ):
             continue
+        raw_protocol = entry["protocol"]
+        if isinstance(raw_protocol, int) and not isinstance(raw_protocol, bool):
+            # YAML reads 'protocol: -1' (all protocols) as an int.
+            raw_protocol = str(raw_protocol)
         protocol = _validate_enum(
-            raw=entry["protocol"],
+            raw=raw_protocol,
             accepted=SUPPORTED_INGRESS_PROTOCOLS,
             path=f"{item_path}.protocol",
             err_lines=err_lines,
@@ -722,11 +821,40 @@ def _parse_sg_rules(*, raw: Any, path: str,
         )
         if from_port is None or to_port is None:
             continue
+        # Ports are 0-65535; -1 (all) is accepted for the icmp and all ('-1') protocols.
+        min_port = -1 if protocol in ("icmp", "-1") else 0
+        ports_ok = True
+        for port_name, port_value in (("from_port", from_port), ("to_port", to_port)):
+            if port_value < min_port or port_value > 65535:
+                err_lines.append(
+                    f"{item_path}.{port_name}={port_value} must be in the range {min_port}..65535."
+                )
+                ports_ok = False
+        if ports_ok and from_port > to_port:
+            err_lines.append(
+                f"{item_path}.from_port={from_port} must not be greater than to_port={to_port}."
+            )
+            ports_ok = False
+        if not ports_ok:
+            continue
+        source_cidrs = _require_str_list(
+            raw=entry.get("source_cidrs"), path=f"{item_path}.source_cidrs",
+            err_lines=err_lines,
+        )
+        if source_cidrs is None:
+            continue
+        cidrs_ok = True
+        for cidr_idx, source_cidr in enumerate(source_cidrs):
+            if _validate_cidr(raw=source_cidr, path=f"{item_path}.source_cidrs[{cidr_idx}]",
+                              err_lines=err_lines) is None:
+                cidrs_ok = False
+        if not cidrs_ok:
+            continue
         rule = CloudSecurityGroupRule(
             protocol=protocol,
             from_port=from_port,
             to_port=to_port,
-            source_cidrs=list(entry.get("source_cidrs", [])),
+            source_cidrs=source_cidrs,
             description=entry.get("description"),
         )
         rtnval.append(rule)
@@ -845,16 +973,14 @@ def load_cloud_instances_block(*, data: Optional[list] = None,
         :raises: ConfigurationError on validation failure.
     """
     err_lines: List[str] = []
-    images_ref = images if images is not None else []
-    subnets_ref = subnets if subnets is not None else []
-    sg_ref = security_groups if security_groups is not None else []
-    keypairs_ref = keypairs if keypairs is not None else []
+    # A reference list that is ``None`` (a standalone load) skips that
+    # cross-reference check, an explicit list (even an empty one) is checked.
     rtnval = _parse_instances(
         data=data,
-        images=images_ref,
-        subnets=subnets_ref,
-        security_groups=sg_ref,
-        keypairs=keypairs_ref,
+        images=images,
+        subnets=subnets,
+        security_groups=security_groups,
+        keypairs=keypairs,
         vpn_block=vpn_block,
         credential_lookup=credential_lookup,
         err_lines=err_lines,
@@ -864,10 +990,10 @@ def load_cloud_instances_block(*, data: Optional[list] = None,
 
 
 def _parse_instances(*, data: Optional[list],
-                     images: List[CloudImageSpec],
-                     subnets: List[CloudSubnetSpec],
-                     security_groups: List[CloudSecurityGroupSpec],
-                     keypairs: List[CloudKeyPairSpec],
+                     images: Optional[List[CloudImageSpec]],
+                     subnets: Optional[List[CloudSubnetSpec]],
+                     security_groups: Optional[List[CloudSecurityGroupSpec]],
+                     keypairs: Optional[List[CloudKeyPairSpec]],
                      vpn_block: Optional[VPNBlock],
                      credential_lookup: Optional[CredentialLookup],
                      err_lines: List[str]) -> List[CloudInstanceSpec]:
@@ -876,10 +1002,10 @@ def _parse_instances(*, data: Optional[list],
     if not isinstance(raw_list, list):
         err_lines.append("instances must be a list.")
         return rtnval
-    known_images = {i.name for i in images}
-    known_subnets = {s.name for s in subnets}
-    known_sgs = {g.name for g in security_groups}
-    known_keypairs = {k.name for k in keypairs}
+    known_images = {i.name for i in images} if images is not None else None
+    known_subnets = {s.name for s in subnets} if subnets is not None else None
+    known_sgs = {g.name for g in security_groups} if security_groups is not None else None
+    known_keypairs = {k.name for k in keypairs} if keypairs is not None else None
     # Maps an overlay-profile name to its provider kind ("tailscale" /
     # "twingate"). The canonical VPNJoinSpec stores the provider kind, not
     # the profile name, so the kind is resolved here from the VPN block.
@@ -899,30 +1025,35 @@ def _parse_instances(*, data: Optional[list],
         ):
             continue
         image_name = entry["image"]
-        if image_name not in known_images:
+        if known_images is not None and image_name not in known_images:
             err_lines.append(
                 f"{path}.image={image_name!r} does not reference any "
                 f"declared images[*].name."
             )
             continue
         subnet_name = entry["subnet"]
-        if subnet_name not in known_subnets:
+        if known_subnets is not None and subnet_name not in known_subnets:
             err_lines.append(
                 f"{path}.subnet={subnet_name!r} does not reference any "
                 f"declared subnets[*].name."
             )
             continue
         keypair_name = entry.get("keypair")
-        if keypair_name is not None and keypair_name not in known_keypairs:
+        if keypair_name is not None and known_keypairs is not None and keypair_name not in known_keypairs:
             err_lines.append(
                 f"{path}.keypair={keypair_name!r} does not reference any "
                 f"declared keypairs[*].name."
             )
             continue
-        sg_names = list(entry.get("security_groups", []))
+        sg_names = _require_str_list(
+            raw=entry.get("security_groups"), path=f"{path}.security_groups",
+            err_lines=err_lines,
+        )
+        if sg_names is None:
+            continue
         sg_ok = True
         for sg_name in sg_names:
-            if sg_name not in known_sgs:
+            if known_sgs is not None and sg_name not in known_sgs:
                 err_lines.append(
                     f"{path}.security_groups references {sg_name!r}, which "
                     f"is not in declared security_groups[*].name."
@@ -937,6 +1068,11 @@ def _parse_instances(*, data: Optional[list],
             credential_lookup=credential_lookup,
             err_lines=err_lines,
         )
+        tags = _normalise_tag_list(
+            raw=entry.get("tags"), path=f"{path}.tags", err_lines=err_lines
+        )
+        if tags is None:
+            continue
         spec = CloudInstanceSpec(
             name=entry["name"],
             image=image_name,
@@ -946,7 +1082,7 @@ def _parse_instances(*, data: Optional[list],
             keypair=keypair_name,
             public_ip=bool(entry.get("public_ip", False)),
             vpn_join=vpn_join,
-            tags=list(entry.get("tags", [])),
+            tags=tags,
         )
         rtnval.append(spec)
     return rtnval
@@ -1009,11 +1145,18 @@ def _parse_vpn_join(*, raw: Any, path: str,
             )
             rtnval = None
             return rtnval
+    advertise_tags = _require_str_list(
+        raw=raw.get("advertise_tags"), path=f"{path}.advertise_tags",
+        err_lines=err_lines,
+    )
+    if advertise_tags is None:
+        rtnval = None
+        return rtnval
     try:
         rtnval = VPNJoinSpec(
             provider=provider_kind,
             control_plane_credential=cred_ref,
-            advertise_tags=list(raw.get("advertise_tags", [])),
+            advertise_tags=advertise_tags,
             hostname_template=raw.get("hostname_template"),
             connector_only=bool(
                 raw.get("connector_only", provider_kind == "twingate")
@@ -1152,12 +1295,12 @@ def load_cloud_load_balancers_block(*, data: Optional[list] = None,
         :raises: ConfigurationError on validation failure.
     """
     err_lines: List[str] = []
-    subnets_ref = subnets if subnets is not None else []
-    instances_ref = instances if instances is not None else []
+    # A reference list that is ``None`` (a standalone load) skips that
+    # cross-reference check, an explicit list (even an empty one) is checked.
     rtnval = _parse_load_balancers(
         data=data,
-        subnets=subnets_ref,
-        instances=instances_ref,
+        subnets=subnets,
+        instances=instances,
         err_lines=err_lines,
     )
     _raise_if_errors(label="load_balancers", err_lines=err_lines)
@@ -1165,8 +1308,8 @@ def load_cloud_load_balancers_block(*, data: Optional[list] = None,
 
 
 def _parse_load_balancers(*, data: Optional[list],
-                          subnets: List[CloudSubnetSpec],
-                          instances: List[CloudInstanceSpec],
+                          subnets: Optional[List[CloudSubnetSpec]],
+                          instances: Optional[List[CloudInstanceSpec]],
                           err_lines: List[str]
                           ) -> List[CloudLoadBalancerSpec]:
     rtnval: List[CloudLoadBalancerSpec] = []
@@ -1174,8 +1317,8 @@ def _parse_load_balancers(*, data: Optional[list],
     if not isinstance(raw_list, list):
         err_lines.append("load_balancers must be a list.")
         return rtnval
-    known_subnets = {s.name for s in subnets}
-    known_instances = {i.name for i in instances}
+    known_subnets = {s.name for s in subnets} if subnets is not None else None
+    known_instances = {i.name for i in instances} if instances is not None else None
     for idx, entry in enumerate(raw_list):
         path = f"load_balancers[{idx}]"
         if not _require_mapping(entry=entry, path=path, err_lines=err_lines):
@@ -1196,16 +1339,21 @@ def _parse_load_balancers(*, data: Optional[list],
         if scheme is None:
             continue
         subnet_name = entry["subnet"]
-        if subnet_name not in known_subnets:
+        if known_subnets is not None and subnet_name not in known_subnets:
             err_lines.append(
                 f"{path}.subnet={subnet_name!r} does not reference any "
                 f"declared subnets[*].name."
             )
             continue
-        targets = list(entry.get("targets", []))
+        targets = _require_str_list(
+            raw=entry.get("targets"), path=f"{path}.targets",
+            err_lines=err_lines,
+        )
+        if targets is None:
+            continue
         targets_ok = True
         for tgt in targets:
-            if tgt not in known_instances:
+            if known_instances is not None and tgt not in known_instances:
                 err_lines.append(
                     f"{path}.targets references {tgt!r}, which is not in "
                     f"declared instances[*].name."
@@ -1265,7 +1413,12 @@ def _parse_dns_records(*, data: Optional[list],
         )
         if record_type is None:
             continue
-        values = list(entry.get("values", []))
+        values = _require_list(
+            raw=entry.get("values"), path=f"{path}.values",
+            err_lines=err_lines,
+        )
+        if values is None:
+            continue
         if len(values) == 0:
             err_lines.append(
                 f"{path}.values must be a non-empty list."
@@ -1590,11 +1743,17 @@ def _parse_shared_fs_mount_targets(*, raw: Any, path: str,
                 f"reference any declared devices[*].name / instances[*].name."
             )
             continue
+        mount_options = _require_str_list(
+            raw=entry.get("mount_options"), path=f"{item_path}.mount_options",
+            err_lines=err_lines,
+        )
+        if mount_options is None:
+            continue
         mount = SharedFsMountSpec(
             filesystem_name=entry.get("filesystem_name", filesystem_name),
             target_instance=target_instance,
             mount_path=entry["mount_path"],
-            mount_options=list(entry.get("mount_options", [])),
+            mount_options=mount_options,
         )
         rtnval.append(mount)
     return rtnval

@@ -55,14 +55,15 @@ The AutoMojo Configuration package provides a multi-source, multi-format configu
    - URIs starting with `couchdb://` → `CouchDBSource`
    - URIs starting with `mongodb://` → `MongoDBSource`
    - URIs starting with `http://` or `https://` → `HttpSource`
-   - All other URIs → `DirectorySource`
+   - All other URIs (including relative directories such as `httpconfigs`) → `DirectorySource`
 3. IF a source URI fails to parse, THE loader SHALL raise a `ConfigurationError` with the URI in the message.
 4. WHEN `load_configuration_by_name(config_name, key?, keyphrase?)` is called, THE loader SHALL iterate through sources calling `try_load_configuration(config_name, credentials)` on each, returning the first non-None result as `(config_uri, config_data)`.
 5. IF no source returns a configuration, THE loader SHALL raise a `ConfigurationError` listing all checked source URIs.
+5a. IF a source fails (HTTP status other than 200/404, unreachable server, database error), THE source SHALL raise `ConfigurationSourceError` and THE loader SHALL raise a `ConfigurationError` naming the source, unless it was constructed with `allow_fallback=True`, in which case the failure is logged and the next source is tried.
 6. WHEN `load_configuration_from_file(config_file, key?, keyphrase?)` is called, THE loader SHALL load directly from the file path, detecting format by extension (`.yaml`/`.yml` → YAML, `.json` → JSON).
 7. IF an unsupported file extension is encountered, THE loader SHALL raise a `ConfigurationError`.
 8. IF both `key` and `keyphrase` are provided, THE loader SHALL raise a `SemanticError` — only one is allowed.
-9. WHEN the loaded configuration contains an `"encrypted_content"` key, THE loader SHALL decrypt it using the provided key (or key derived from keyphrase), parse the decrypted content according to the `"format"` field, and return the decrypted data.
+9. WHEN the loaded configuration contains an `"encrypted_content"` key, THE loader SHALL decrypt it using the provided key (or key derived from keyphrase, per document for version 2.0, see Requirement 8), parse the decrypted content according to the `"format"` field, and return the decrypted data.
 10. IF encrypted content is found but no key or keyphrase is provided, THE loader SHALL raise a `ConfigurationError`.
 
 ---
@@ -139,7 +140,9 @@ The AutoMojo Configuration package provides a multi-source, multi-format configu
 1. THE `generate_fernet_key(keyphrase)` function SHALL generate a deterministic Fernet key from a keyphrase using `random.Random(keyphrase).randbytes(32)` encoded as URL-safe base64.
 2. THE `encrypt_content(key, plain_content)` function SHALL encrypt a UTF-8 string using Fernet, returning a base64-encoded ciphertext string.
 3. THE `decrypt_content(key, encrypted_content)` function SHALL decode the base64 ciphertext, decrypt with Fernet, and return the UTF-8 plaintext string.
-4. THE `create_encrypted_configuration(key, plain_configuration, format?)` function SHALL return a dictionary with `"version": "1.0"`, `"format"`, and `"encrypted_content"` fields.
+4. THE `create_encrypted_configuration(key, plain_configuration, format?)` function SHALL return a dictionary with `"version": "1.0"`, `"format"` (the plain string `"json"`/`"yaml"`), and `"encrypted_content"` fields.
+5. WHEN `create_encrypted_configuration(None, plain_configuration, format, keyphrase=..., version="2.0", kdf=...)` is called, THE function SHALL return a version `"2.0"` document that also holds `"kdf"`: the key derivation function (`scrypt` with n=2**15, r=8, p=1, or `pbkdf2-sha256` with 600000 iterations) and a random per-document 16 byte salt. Version 1.0 remains the default written format in this release; readers SHALL accept both versions.
+6. THE `reencrypt_configuration(docinfo, keyphrase, ...)` and `reencrypt_configuration_file(path, keyphrase, ...)` helpers SHALL convert a version 1.0 (or 2.0) document to a new version 2.0 document.
 
 ---
 
@@ -180,10 +183,11 @@ The AutoMojo Configuration package provides a multi-source, multi-format configu
 
 #### Acceptance Criteria
 
-1. THE `split_and_normalize_name_list(names_val, sep=";")` function SHALL split on the separator and strip whitespace from each name.
+1. THE `split_and_normalize_name_list(names_val, sep=";")` function SHALL split on the separator (or each of a sequence of separators), strip whitespace from each name and drop empty items.
 2. THE `split_and_normalize_path_list(paths_val, sep=";")` function SHALL split on the separator, strip `file://` prefixes, and expand each path using `os.path.abspath(os.path.expandvars(os.path.expanduser(...)))`.
 3. THE `split_and_normalize_source_list(sources_val, sep=";")` function SHALL split on the separator and expand non-URI paths (those not starting with `http://`, `https://`, `dir://`, `mongodb://`, `couchdb://`) using the same path expansion.
 4. THE default separator SHALL be `";"`.
+5. THE `AM_CONFIG_*_NAMES`, `_FILES` and `_SOURCES` settings SHALL accept both `";"` and `","` as separators (`ccai.thisapp` exports list values to child processes joined with `","`).
 
 ---
 
@@ -221,7 +225,7 @@ The AutoMojo Configuration package provides a multi-source, multi-format configu
 #### Acceptance Criteria
 
 1. THE `ConfigSynchronizerBase` SHALL accept a `storage_uri` and expose it as a property.
-2. THE `try_publish(local_store, venue, user, config_name, credentials?)` method SHALL iterate over config classes (landscapes, topologies, runtimes, credentials), loading each from the local store and publishing to the remote store. Errors SHALL be collected and returned as a list of strings.
+2. THE `try_publish(local_store, venue, user, config_name, credentials?, allow_plaintext_credentials=False)` method SHALL iterate over config classes (landscapes, topologies, runtimes, credentials), loading each from the local store (`.yaml`, `.yml`, `.json`) and publishing to the remote store. A credentials configuration that is not an encrypted document SHALL NOT be published unless `allow_plaintext_credentials=True`; an error is returned for it instead. When no class has the configuration an error saying so SHALL be returned. Errors SHALL be collected and returned as a list of strings.
 3. THE `try_retrieve(local_store, venue, user, config_name, credentials?)` method SHALL iterate over config classes, retrieving each from the remote store and saving locally. Errors SHALL be collected and returned.
 4. THE `_save_local_config()` method SHALL create directories as needed and write the config in the specified format (JSON or YAML).
 5. THE base SHALL define abstract methods: `_publish_configuration(venue, user, config_class, config_name, config_format, config_info, credentials)` and `_retrieve_configuration(venue, user, config_class, config_name, credentials) -> (format?, data?)`.

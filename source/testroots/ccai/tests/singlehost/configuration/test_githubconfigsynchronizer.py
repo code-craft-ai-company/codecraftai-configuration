@@ -89,15 +89,15 @@ class FakeGithubApi:
             resp = FakeResponse(404, {"message": "Not Found"})
         return resp
 
-    def get(self, url: str, headers: Optional[Dict[str, str]] = None) -> FakeResponse:
+    def get(self, url: str, headers: Optional[Dict[str, str]] = None, **kwargs) -> FakeResponse:
         resp = self._answer("GET", url, None)
         return resp
 
-    def post(self, url: str, headers: Optional[Dict[str, str]] = None, json: Optional[Dict[str, Any]] = None) -> FakeResponse:
+    def post(self, url: str, headers: Optional[Dict[str, str]] = None, json: Optional[Dict[str, Any]] = None, **kwargs) -> FakeResponse:
         resp = self._answer("POST", url, json)
         return resp
 
-    def patch(self, url: str, headers: Optional[Dict[str, str]] = None, json: Optional[Dict[str, Any]] = None) -> FakeResponse:
+    def patch(self, url: str, headers: Optional[Dict[str, str]] = None, json: Optional[Dict[str, Any]] = None, **kwargs) -> FakeResponse:
         resp = self._answer("PATCH", url, json)
         return resp
 
@@ -353,6 +353,7 @@ def test_retrieve_returns_none_when_configuration_is_missing() -> None:
 
         urls_called = [url for _, url, _ in fake_api.calls]
         expected_urls = [_contents_url("configs/venue-a/user-a/landscapes/lab.yaml"),
+                         _contents_url("configs/venue-a/user-a/landscapes/lab.yml"),
                          _contents_url("configs/venue-a/user-a/landscapes/lab.json")]
         assert urls_called == expected_urls, f"Unexpected urls: {urls_called}"
     finally:

@@ -17,12 +17,15 @@ import os
 
 from collections import OrderedDict
 
+from ccai.errors.exceptions import ConfigurationError
+
 from ccai.thisapp.thisapplication import ThisApplication
 from ccai.thisapp.wellknown import ThisApplicationSingleton
 
 from ccai.configuration.configurationvariables import (
     ConfigVariables,
-    CONFIGURATION_MAPS
+    CONFIGURATION_MAPS,
+    remove_pass_phrase_from_environment
 )
 
 from ccai.configuration.configurationvariables import ConfigVariablesDesc
@@ -80,6 +83,9 @@ def resolve_configuration_maps(
     else:
         this_app.override_variable_value(ConfigVariablesDesc.AM_CONFIG_PASS_PHRASE, keyphrase)
 
+    # The pass phrase has been read and cached, do not leave it in the environment for child processes.
+    remove_pass_phrase_from_environment()
+
 
     if use_credentials:
         resolve_credentials_configuration(this_app, keyphrase=keyphrase, credentials=credentials)
@@ -95,6 +101,43 @@ def resolve_configuration_maps(
 
     if use_topology:
         resolve_topology_configuration(this_app, keyphrase=keyphrase, credentials=credentials)
+
+    return
+
+
+def check_unique_credential_identifiers(identifier_sources: Dict[str, str], config_info: dict, config_source: str):
+    """
+        Checks that the credentials declared in a credentials document do not reuse an identifier that was
+        already declared by another credentials document.  Credential identifiers must be unique across
+        every credentials document that is loaded.
+
+        :param identifier_sources: Map of the identifiers seen so far to the document that declared them,
+                                   updated with the identifiers of ``config_info``.
+        :param config_info: The credentials document that was loaded.
+        :param config_source: The URI or file path the document was loaded from.
+
+        :raises: ConfigurationError when an identifier was already declared by a different document.
+    """
+
+    credentials_list = None
+    if isinstance(config_info, dict):
+        credentials_list = config_info.get("credentials")
+
+    if isinstance(credentials_list, list):
+        for credential in credentials_list:
+            if isinstance(credential, dict) and "identifier" in credential:
+                ident = credential["identifier"]
+                if ident in identifier_sources and identifier_sources[ident] != config_source:
+                    errmsg_lines = [
+                        f"Duplicate credential identifier '{ident}' found in more than one credentials document.",
+                        "Credential identifiers must be unique across all of the credentials documents that are loaded.",
+                        "DOCUMENTS:",
+                        f"    {identifier_sources[ident]}",
+                        f"    {config_source}",
+                    ]
+                    errmsg = os.linesep.join(errmsg_lines)
+                    raise ConfigurationError(errmsg)
+                identifier_sources[ident] = config_source
 
     return
 
@@ -124,11 +167,14 @@ def resolve_credentials_configuration(this_app: ThisApplication, keyphrase: Opti
         ]
         this_app.override_variable_value(ConfigVariablesDesc.AM_CONFIG_CREDENTIAL_SOURCES, config_sources)
 
+    identifier_sources: Dict[str, str] = {}
+
     if config_names is not None and len(config_names) > 0:
         config_loader = ConfigurationLoader(config_sources, credentials=credentials)
 
         for cname in config_names:
             config_uri, config_info = config_loader.load_configuration_by_name(cname, keyphrase=keyphrase)
+            check_unique_credential_identifiers(identifier_sources, config_info, config_uri)
             CREDENTIALS_TABLE[config_uri] = config_info
             CONFIGURATION_MAPS.CREDENTIAL_CONFIGURATION_MAP.maps.insert(0, config_info)
 
@@ -138,6 +184,7 @@ def resolve_credentials_configuration(this_app: ThisApplication, keyphrase: Opti
         config_loader = ConfigurationLoader([], credentials=credentials)
         for cfile in config_files:
             config_info = config_loader.load_configuration_from_file(cfile, keyphrase=keyphrase)
+            check_unique_credential_identifiers(identifier_sources, config_info, cfile)
             CONFIGURATION_MAPS.CREDENTIAL_CONFIGURATION_MAP.maps.insert(0, config_info)
 
     this_app.override_variable_value(ConfigVariablesDesc.AM_CONFIG_CREDENTIAL_URIS, credential_uris)

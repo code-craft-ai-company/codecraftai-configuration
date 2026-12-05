@@ -104,15 +104,15 @@ class FakeGithubApi:
             resp = FakeResponse(404, {"message": "Not Found"})
         return resp
 
-    def get(self, url: str, headers: Optional[Dict[str, str]] = None) -> FakeResponse:
+    def get(self, url: str, headers: Optional[Dict[str, str]] = None, **kwargs) -> FakeResponse:
         resp = self._answer("GET", url, None)
         return resp
 
-    def post(self, url: str, headers: Optional[Dict[str, str]] = None, json: Optional[Dict[str, Any]] = None) -> FakeResponse:
+    def post(self, url: str, headers: Optional[Dict[str, str]] = None, json: Optional[Dict[str, Any]] = None, **kwargs) -> FakeResponse:
         resp = self._answer("POST", url, json)
         return resp
 
-    def patch(self, url: str, headers: Optional[Dict[str, str]] = None, json: Optional[Dict[str, Any]] = None) -> FakeResponse:
+    def patch(self, url: str, headers: Optional[Dict[str, str]] = None, json: Optional[Dict[str, Any]] = None, **kwargs) -> FakeResponse:
         resp = self._answer("PATCH", url, json)
         return resp
 
@@ -249,6 +249,7 @@ class TestGithubConfigSynchronizerRetrieve(unittest.TestCase):
 
         urls_called = [url for _, url, _ in self.fake_api.calls]
         self.assertEqual(urls_called, [contents_url("configs/venue-a/user-a/landscapes/lab.yaml"),
+                                       contents_url("configs/venue-a/user-a/landscapes/lab.yml"),
                                        contents_url("configs/venue-a/user-a/landscapes/lab.json")])
         return
 
