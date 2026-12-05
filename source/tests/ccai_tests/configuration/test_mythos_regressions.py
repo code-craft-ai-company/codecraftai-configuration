@@ -106,6 +106,15 @@ RELEASE_1_3_JSON_DOCUMENT = {
 RELEASE_1_3_JSON_PLAIN = {"a": 1, "b": [1, 2]}
 
 
+
+def _without_drive(paths):
+    """
+        The scenario child runs in a temporary directory, which on Windows can be on a different drive
+        than the test process; a rooted path such as '/srv/x' then resolves with that drive's letter.
+        Compare paths without the drive.
+    """
+    return [os.path.splitdrive(p)[1] if "://" not in p else p for p in paths]
+
 def _run_app_scenario(code: str, extra_env: dict) -> dict:
     """
         Runs 'code' in a fresh interpreter with 'extra_env' added to the environment.  The code
@@ -159,8 +168,8 @@ class TestMYT037DeclaredConvertersApplied(unittest.TestCase):
         self.assertEqual(result["names"], ["cred-a", "cred-b"])
         self.assertIs(result["require_landscape"], False)
         self.assertIs(result["use_landscape"], False)
-        self.assertEqual(result["runtime_sources"], [os.path.abspath("/srv/cfgA"), os.path.abspath("/srv/cfgB")])
-        self.assertEqual(result["landscape_sources"], [os.path.abspath("/srv/cfgC"), "https://cfg.example.com/base"])
+        self.assertEqual(_without_drive(result["runtime_sources"]), _without_drive([os.path.abspath("/srv/cfgA"), os.path.abspath("/srv/cfgB")]))
+        self.assertEqual(_without_drive(result["landscape_sources"]), _without_drive([os.path.abspath("/srv/cfgC"), "https://cfg.example.com/base"]))
         return
 
     def test_child_process_reads_back_list_overrides(self):
@@ -186,7 +195,7 @@ class TestMYT037DeclaredConvertersApplied(unittest.TestCase):
         """
         result = _run_app_scenario(code, {})
         self.assertEqual(result.get("names"), ["lab-a", "lab-b"], result)
-        self.assertEqual(result.get("sources"), [os.path.abspath("/srv/profiles"), "https://cfg.example.com/p"], result)
+        self.assertEqual(_without_drive(result.get("sources") or []), _without_drive([os.path.abspath("/srv/profiles"), "https://cfg.example.com/p"]), result)
         return
 
 
