@@ -244,10 +244,10 @@ class ConfigOptionOverrides:
         """
         this_app = ThisApplicationSingleton()
 
-        this_app.override_variable_value(ConfigVariablesDesc.AM_CONFIG_REQUIRE_CREDENTIALS, repr(require_credentials))
-        this_app.override_variable_value(ConfigVariablesDesc.AM_CONFIG_REQUIRE_LANDSCAPE, repr(require_landscape))
-        this_app.override_variable_value(ConfigVariablesDesc.AM_CONFIG_REQUIRE_RUNTIME, repr(require_runtime))
-        this_app.override_variable_value(ConfigVariablesDesc.AM_CONFIG_REQUIRE_TOPOLOGY, repr(require_topology))
-        this_app.override_variable_value(ConfigVariablesDesc.AM_CONFIG_REQUIRE_DATAPROFILES, repr(require_dataprofiles))
+        this_app.override_variable_value(ConfigVariablesDesc.AM_CONFIG_REQUIRE_CREDENTIALS, bool(require_credentials))
+        this_app.override_variable_value(ConfigVariablesDesc.AM_CONFIG_REQUIRE_LANDSCAPE, bool(require_landscape))
+        this_app.override_variable_value(ConfigVariablesDesc.AM_CONFIG_REQUIRE_RUNTIME, bool(require_runtime))
+        this_app.override_variable_value(ConfigVariablesDesc.AM_CONFIG_REQUIRE_TOPOLOGY, bool(require_topology))
+        this_app.override_variable_value(ConfigVariablesDesc.AM_CONFIG_REQUIRE_DATAPROFILES, bool(require_dataprofiles))
         
         return

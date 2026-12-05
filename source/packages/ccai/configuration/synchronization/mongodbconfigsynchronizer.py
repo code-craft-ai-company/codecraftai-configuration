@@ -20,7 +20,7 @@ class MongoDbConfigSynchronizer(ConfigSynchronizerBase):
     """
 
     scheme = "mongodb"
-    parse_exp = re.compile(r"mongodb://(?P<host>[a-zA-Z\.0-9\-]+)/(?P<database>[a-zA-Z\.0-9\-]+)")
+    parse_exp = re.compile(r"mongodb://(?P<host>[a-zA-Z\.0-9\-]+)(?::(?P<port>[0-9]+))?/(?P<database>[a-zA-Z\.0-9_\-]+)/?")
 
     def __init__(self, storage_uri: str, scheme: str, host: str, port: Union[int, None], database: str, verify_certificate: bool = True):
         """
@@ -55,7 +55,7 @@ class MongoDbConfigSynchronizer(ConfigSynchronizerBase):
 
         rtnobj = None
 
-        mobj = cls.parse_exp.match(uri)
+        mobj = cls.parse_exp.fullmatch(uri)
         if mobj is not None:
             try:
                 import pymongo
@@ -72,14 +72,38 @@ class MongoDbConfigSynchronizer(ConfigSynchronizerBase):
             host = matchinfo["host"]
 
             port = None
-            if "port" in matchinfo and matchinfo["port"] is not None:
-                port = int(matchinfo["port"].lstrip(":"))
+            if matchinfo["port"] is not None:
+                port = int(matchinfo["port"])
             
             database = matchinfo["database"]
 
             rtnobj = MongoDbConfigSynchronizer(uri, scheme, host, port, database, verify_certificate=verify_certificate)
 
         return rtnobj
+
+    def _create_connection_uri(self, credentials: Dict[str, Tuple[str, str]]) -> str:
+        """
+            Creates the MongoDB connection URI for the host.  Without a port the host is a ``mongodb+srv`` (DNS seed
+            list) host, which does not allow a port; with a port a plain ``mongodb`` URI is used.
+
+            :param credentials: Mapping of host to ``(user, password)`` pairs.
+
+            :returns: The connection URI.
+            :raises: ConfigurationError when no credential is available for the host.
+        """
+
+        if credentials is None or self._host not in credentials:
+            errmsg = f"No credential was provided for the MongoDB configuration store host '{self._host}'. uri={self._storage_uri}"
+            raise ConfigurationError(errmsg)
+
+        username, password = credentials[self._host]
+
+        if self._port is None:
+            dburi = f"mongodb+srv://{quote_plus(username)}:{quote_plus(password)}@{self._host}/?retryWrites=true&w=majority"
+        else:
+            dburi = f"mongodb://{quote_plus(username)}:{quote_plus(password)}@{self._host}:{self._port}/?retryWrites=true&w=majority"
+
+        return dburi
 
     def _publish_configuration(self, venue: str, user: str, config_class: str, config_name: str, config_format: str, config_info: str, credentials: Dict[str, Tuple[str, str]]):
         """
@@ -94,8 +118,7 @@ class MongoDbConfigSynchronizer(ConfigSynchronizerBase):
             :param credentials: Mapping of host to ``(user, password)`` pairs.
         """
         
-        username, password = credentials[self._host]
-        dburi = f"mongodb+srv://{username}:{quote_plus(password)}@{self._host}/?retryWrites=true&w=majority"
+        dburi = self._create_connection_uri(credentials)
 
         document_name = f"{config_class}-{user}-{config_name}"
 
@@ -114,7 +137,8 @@ class MongoDbConfigSynchronizer(ConfigSynchronizerBase):
 
             collection = db[venue]
 
-            collection.insert_one(document_info)
+            # Replace the document when it was published before, insert it otherwise.
+            collection.replace_one({"_id": document_name}, document_info, upsert=True)
         finally:
             client.close()
 
@@ -136,8 +160,7 @@ class MongoDbConfigSynchronizer(ConfigSynchronizerBase):
         config_format = None
         config_info = None
 
-        username, password = credentials[self._host]
-        dburi = f"mongodb+srv://{username}:{quote_plus(password)}@{self._host}/?retryWrites=true&w=majority"
+        dburi = self._create_connection_uri(credentials)
 
         document_name = f"{config_class}-{user}-{config_name}"
 

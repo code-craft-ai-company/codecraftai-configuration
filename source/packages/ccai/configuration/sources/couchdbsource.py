@@ -7,13 +7,13 @@ from typing import Dict, Optional, Tuple, Union
 
 import logging
 import re
-import traceback
 
 from ccai.errors.exceptions import ConfigurationError
 
 from ccai.configuration.configurationformat import ConfigurationFormat
 from ccai.configuration.sources.configurationsourcebase import (
-    ConfigurationSourceBase
+    ConfigurationSourceBase,
+    ConfigurationSourceError
 )
 
 logger = logging.getLogger()
@@ -21,9 +21,9 @@ logger = logging.getLogger()
 class CouchDBSource(ConfigurationSourceBase):
 
     scheme = "couchdb"
-    parse_exp = re.compile(r"couchdb://(?P<scheme>[htps]+)\+(?P<host>[a-zA-Z\.0-9\-]+)(?P<port>[:0-9]+)*/(?P<database>[a-zA-Z\.0-9\-]+)")
+    parse_exp = re.compile(r"couchdb://(?P<scheme>https|http)\+(?P<host>[a-zA-Z\.0-9\-]+)(?::(?P<port>[0-9]+))?/(?P<database>[a-z][a-z0-9_$()+\-]*)/?")
 
-    def __init__(self, uri: str, cscheme: str, host: str, database: str, port: Optional[int]):
+    def __init__(self, uri: str, cscheme: str, host: str, database: str, port: Optional[int], verify_certificate: bool = True):
         """
             Creates a configuration source that loads documents from CouchDB.
 
@@ -32,12 +32,14 @@ class CouchDBSource(ConfigurationSourceBase):
             :param host: Host name of the CouchDB server.
             :param database: Database name containing configurations.
             :param port: Optional port for the server.
+            :param verify_certificate: ``True`` to verify HTTPS certificates.
         """
         super().__init__(uri)
         self._cscheme = cscheme
         self._host = host
         self._database = database
         self._port = port
+        self._verify_certificate = verify_certificate
         return
 
     @property
@@ -62,18 +64,19 @@ class CouchDBSource(ConfigurationSourceBase):
         return self._port
 
     @classmethod
-    def parse(cls, uri: str) -> Union[None, "CouchDBSource"]:
+    def parse(cls, uri: str, verify_certificate: bool = True) -> Union[None, "CouchDBSource"]:
         """
             Parses a CouchDB source URI.
 
             :param uri: URI to parse.
+            :param verify_certificate: ``True`` to verify HTTPS certificates.
 
             :returns: A :class:`CouchDBSource` instance or ``None``.
         """
 
         rtnobj = None
 
-        mobj = cls.parse_exp.match(uri)
+        mobj = cls.parse_exp.fullmatch(uri)
         if mobj is not None:
             try:
                 import couchdb
@@ -87,12 +90,12 @@ class CouchDBSource(ConfigurationSourceBase):
             host = matchinfo["host"]
 
             port = None
-            if "port" in matchinfo and matchinfo["port"] is not None:
-                port = int(matchinfo["port"].lstrip(":"))
+            if matchinfo["port"] is not None:
+                port = int(matchinfo["port"])
             
             database = matchinfo["database"]
 
-            rtnobj = CouchDBSource(uri, cscheme, host, database, port)
+            rtnobj = CouchDBSource(uri, cscheme, host, database, port, verify_certificate=verify_certificate)
 
         return rtnobj
     
@@ -103,33 +106,39 @@ class CouchDBSource(ConfigurationSourceBase):
             :param config_name: Name of the configuration document.
             :param credentials: Mapping of host names to ``(user, password)`` pairs.
 
-            :returns: Tuple of configuration format and data or ``(None, None)``.
+            :returns: Tuple of configuration format and data or ``(None, None)`` when the document does not exist.
+            :raises: ConfigurationSourceError when the server cannot be reached or answers with an error.
         """
         config_info = None
         config_format = None
 
+        dburi = None
+        
+        if self._port is not None:
+            dburi = f"{self._cscheme}://{self._host}:{self._port}/{self._database}"
+        else:
+            dburi = f"{self._cscheme}://{self._host}/{self._database}"
+
+        import couchdb
+        import couchdb.http
+
+        db = couchdb.Database(dburi)
+
+        if not self._verify_certificate:
+            db.resource.session.disable_ssl_verification()
+
+        if credentials is not None and self._host in credentials:
+            username, password = credentials[self._host]
+            db.resource.credentials = (username, password)
+
         try:
-            dburi = None
-            
-            if self._port is not None:
-                dburi = f"{self._cscheme}://{self._host}:{self._port}/{self._database}"
-            else:
-                dburi = f"{self._cscheme}://{self._host}/{self._database}"
-
-            import couchdb
-
-            db = couchdb.Database(dburi)
-
-            if credentials is not None and self._host in credentials:
-                username, password = credentials[self._host]
-                db.resource.credentials = (username, password)
-
+            # 'Database.get' returns None when the document (or the database) does not exist.
             config_info = db.get(config_name)
-            config_format = ConfigurationFormat.JSON
+        except (couchdb.http.HTTPError, couchdb.http.RedirectLimit, OSError) as dberr:
+            errmsg = f"CouchDB configuration source failed. uri={self._uri} error={type(dberr).__name__}: {dberr}"
+            raise ConfigurationSourceError(errmsg) from dberr
 
-        except Exception as xcpt:
-            errmsg = traceback.format_exc()
-            logger.error(errmsg)
-            config_info = None
+        if config_info is not None:
+            config_format = ConfigurationFormat.JSON
 
         return config_format, config_info

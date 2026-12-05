@@ -28,9 +28,9 @@ from ccai.configuration.configurationsettings import ConfigurationDefaults
 
 
 from ccai.configuration.normalize import (
-    split_and_normalize_name_list,
-    split_and_normalize_path_list,
-    split_and_normalize_source_list
+    convert_name_list_setting,
+    convert_path_list_setting,
+    convert_source_list_setting
 )
 
 
@@ -50,34 +50,40 @@ def default_config_directory():
 class ConfigVariablesDesc(PersonaVariablesDesc):
 
     AM_CONFIG_DIRECTORY = AppVarDesc(default=default_config_directory)
-    AM_CONFIG_PASS_PHRASE = AppVarDesc(default=None)
+    # The pass phrase is never exported to the environment of child processes (overrides=False); one that
+    # arrives through the environment is removed from 'os.environ' once it has been read.
+    AM_CONFIG_PASS_PHRASE = AppVarDesc(default=None, overrides=False)
     AM_CONFIG_STORAGE_URI = AppVarDesc(context_path=ContextPaths.CONFIG_STORAGE_URI, default="")
 
 
-    AM_CONFIG_CREDENTIAL_NAMES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_CREDENTIAL_NAMES, converter=split_and_normalize_name_list)
-    AM_CONFIG_CREDENTIAL_FILES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_CREDENTIAL_FILES, converter=split_and_normalize_path_list)
+    AM_CONFIG_CREDENTIAL_NAMES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_CREDENTIAL_NAMES, converter=convert_name_list_setting)
+    AM_CONFIG_CREDENTIAL_FILES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_CREDENTIAL_FILES, converter=convert_path_list_setting)
     AM_CONFIG_CREDENTIAL_SOURCES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_CREDENTIAL_SOURCES,
-                                                converter=split_and_normalize_source_list)
+                                                converter=convert_source_list_setting)
     
 
-    AM_CONFIG_DATAPROFILE_NAMES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_DATAPROFILE_NAMES, converter=split_and_normalize_name_list)
-    AM_CONFIG_DATAPROFILE_FILES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_DATAPROFILE_FILES, converter=split_and_normalize_path_list)
-    AM_CONFIG_DATAPROFILE_SOURCES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_DATAPROFILE_SOURCES)
+    AM_CONFIG_DATAPROFILE_NAMES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_DATAPROFILE_NAMES, converter=convert_name_list_setting)
+    AM_CONFIG_DATAPROFILE_FILES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_DATAPROFILE_FILES, converter=convert_path_list_setting)
+    AM_CONFIG_DATAPROFILE_SOURCES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_DATAPROFILE_SOURCES,
+                                                converter=convert_source_list_setting)
     
 
-    AM_CONFIG_LANDSCAPE_NAMES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_LANDSCAPE_NAMES, converter=split_and_normalize_name_list)
-    AM_CONFIG_LANDSCAPE_FILES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_LANDSCAPE_FILES, converter=split_and_normalize_path_list)
-    AM_CONFIG_LANDSCAPE_SOURCES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_LANDSCAPE_SOURCES)
+    AM_CONFIG_LANDSCAPE_NAMES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_LANDSCAPE_NAMES, converter=convert_name_list_setting)
+    AM_CONFIG_LANDSCAPE_FILES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_LANDSCAPE_FILES, converter=convert_path_list_setting)
+    AM_CONFIG_LANDSCAPE_SOURCES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_LANDSCAPE_SOURCES,
+                                                converter=convert_source_list_setting)
     
 
-    AM_CONFIG_TOPOLOGY_NAMES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_TOPOLOGY_NAMES, converter=split_and_normalize_name_list)
-    AM_CONFIG_TOPOLOGY_FILES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_TOPOLOGY_FILES, converter=split_and_normalize_path_list)
-    AM_CONFIG_TOPOLOGY_SOURCES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_TOPOLOGY_SOURCES)
+    AM_CONFIG_TOPOLOGY_NAMES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_TOPOLOGY_NAMES, converter=convert_name_list_setting)
+    AM_CONFIG_TOPOLOGY_FILES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_TOPOLOGY_FILES, converter=convert_path_list_setting)
+    AM_CONFIG_TOPOLOGY_SOURCES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_TOPOLOGY_SOURCES,
+                                                converter=convert_source_list_setting)
     
 
-    AM_CONFIG_RUNTIME_NAMES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_RUNTIME_NAMES, converter=split_and_normalize_name_list)
-    AM_CONFIG_RUNTIME_FILES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_RUNTIME_FILES, converter=split_and_normalize_path_list)
-    AM_CONFIG_RUNTIME_SOURCES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_RUNTIME_SOURCES)
+    AM_CONFIG_RUNTIME_NAMES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_RUNTIME_NAMES, converter=convert_name_list_setting)
+    AM_CONFIG_RUNTIME_FILES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_RUNTIME_FILES, converter=convert_path_list_setting)
+    AM_CONFIG_RUNTIME_SOURCES = AppVarDesc(default=None, context_path=ContextPaths.CONFIG_RUNTIME_SOURCES,
+                                                converter=convert_source_list_setting)
     
 
     AM_CONFIG_REQUIRE_CREDENTIALS = AppVarDesc(default=False, converter=parse_bool)
@@ -151,6 +157,15 @@ class ConfigVariables(PersonaVariables):
 CONFIGURATION_VARIABLES_RESOLVED = False
 
 
+def remove_pass_phrase_from_environment():
+    """
+        Removes an environment supplied ``AM_CONFIG_PASS_PHRASE`` from ``os.environ`` so child processes do
+        not inherit it.  The value must have been read (and so cached by the application) before this is called.
+    """
+    os.environ.pop(ConfigVariablesDesc.AM_CONFIG_PASS_PHRASE.name, None)
+    return
+
+
 def resolve_configuration_variables():
 
     global CONFIGURATION_VARIABLES_RESOLVED
@@ -162,6 +177,10 @@ def resolve_configuration_variables():
 
     this_app = ThisApplicationSingleton()
     this_app.resolve_variable_set(ConfigVariablesDesc)
+
+    # The pass phrase is now cached by the application, so it no longer needs to stay in the environment
+    # where every child process would inherit it.
+    remove_pass_phrase_from_environment()
 
     ctx = this_app.context
 

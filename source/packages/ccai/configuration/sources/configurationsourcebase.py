@@ -10,6 +10,16 @@ from abc import abstractmethod, ABC
 
 from ccai.configuration.configurationformat import ConfigurationFormat
 
+
+class ConfigurationSourceError(Exception):
+    """
+        Raised by a configuration source when the source could not answer, for example because the server
+        returned an error status or could not be reached.  It is different from a configuration that was
+        not found, which a source reports by returning ``(None, None)``.  :class:`ConfigurationLoader` turns
+        it into a :class:`ConfigurationError` unless the caller passed ``allow_fallback=True``.
+    """
+
+
 class ConfigurationSourceBase(ABC):
 
     scheme: str = "not-set"

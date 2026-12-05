@@ -10,24 +10,23 @@ __author__ = "Myron Walker"
 __copyright__ = "Copyright 2025, Code Craft AI LLC"
 __credits__ = []
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
+import logging
 import os
 import json
 import yaml
-import base64
-
-from cryptography.fernet import Fernet
 
 from ccai.errors.exceptions import ConfigurationError, SemanticError
 
-from ccai.configuration.sources.configurationsourcebase import ConfigurationSourceBase
+from ccai.configuration.defaultvalues import DEFAULT_REQUEST_TIMEOUT
+from ccai.configuration.sources.configurationsourcebase import ConfigurationSourceBase, ConfigurationSourceError
 from ccai.configuration.sources.couchdbsource import CouchDBSource
 from ccai.configuration.sources.directorysource import DirectorySource
 from ccai.configuration.sources.mongodbsource import MongoDBSource
 from ccai.configuration.sources.httpsource import HttpSource
 from ccai.configuration.configurationformat import ConfigurationFormat
-from ccai.configuration.cryptography import generate_fernet_key, decrypt_content
+from ccai.configuration.cryptography import decrypt_configuration_document
 from ccai.configuration.schemas.vpnconfigschema import VPNBlock, load_vpn_block
 from ccai.configuration.schemas.cloudprovisioningconfigschema import (
     load_cloud_accelerators_block,
@@ -49,6 +48,9 @@ from ccai.configuration.schemas.workloadprovisioningconfigschema import (
     load_workload_services_block,
     load_workload_venues_block,
 )
+
+
+logger = logging.getLogger()
 
 
 # Registry of top-level configuration keys mapped to (loader_callable, label).
@@ -82,17 +84,25 @@ class ConfigurationLoader:
         source classes.
     """
 
-    def __init__(self, source_uris: List[str], credentials: Optional[Dict[str, Tuple[str, str]]] = None, verify_certificate: bool = True):
+    def __init__(self, source_uris: List[str], credentials: Optional[Dict[str, Tuple[str, str]]] = None, verify_certificate: bool = True,
+                 *, allow_fallback: bool = False, timeout: Union[float, Tuple[float, float]] = DEFAULT_REQUEST_TIMEOUT):
         """
             Constructs a new :class:`ConfigurationLoader`.
 
             :param source_uris: List of configuration source URIs.
             :param credentials: Optional mapping of host names to credentials.
             :param verify_certificate: ``True`` to verify HTTPS certificates.
+            :param allow_fallback: When ``False`` (the default) a remote source that fails (a server error, an
+                                   unreachable host) raises a :class:`ConfigurationError`.  When ``True`` the failure
+                                   is logged and the search continues with the next source.  A configuration that
+                                   is simply not found always moves on to the next source.
+            :param timeout: The ``(connect, read)`` timeout in seconds for requests to HTTP sources.
         """
         self._source_uris = [uri.strip() for uri in source_uris]
         self._credentials = credentials
         self._verify_certificate = verify_certificate
+        self._allow_fallback = allow_fallback
+        self._timeout = timeout
 
         self._sources: List[ConfigurationSourceBase] = []
         self._initialize()
@@ -130,17 +140,15 @@ class ConfigurationLoader:
             errmsg = "The 'load_configuration' method should be called with either 'key' or 'keyphrase' but not both."
             raise SemanticError(errmsg)
 
-        if keyphrase is not None:
-            key = generate_fernet_key(keyphrase)
-
         config_info = None
-        config_format = None
 
         _, fileext = os.path.splitext(config_file)
 
         if fileext in [".yaml", ".yml"]:
             with open(config_file, 'r') as cf:
                 config_info = yaml.safe_load(cf)
+                if config_info is None: # An empty (or comment only) file is an empty configuration
+                    config_info = {}
         elif fileext == ".json":
             with open(config_file, 'r') as cf:
                 config_info = json.load(cf)
@@ -148,27 +156,7 @@ class ConfigurationLoader:
             errmsg = f"Un-supported configuration file extension '{fileext}' for file '{config_file}'."
             raise ConfigurationError(errmsg)
 
-        if "encrypted_content" in config_info:
-            if "format" in config_info:
-                config_format = config_info["format"]
-
-            if key is None:
-                errmsg = "Encrypted configuration content found but no key or keyphrase was provided."
-                raise ConfigurationError(errmsg)
-
-            decryptor = Fernet(key)
-            
-            encrypted_content = base64.b64decode(config_info["encrypted_content"])
-            
-            plain_content = decryptor.decrypt(encrypted_content).decode('utf-8')
-
-            if config_format == ConfigurationFormat.YAML:
-                config_info = yaml.safe_load(plain_content)
-            elif config_format == ConfigurationFormat.JSON:
-                config_info = json.loads(plain_content)
-            else:
-                errmsg = "UnExpected error parsing decrypted configuration content.  Un-supported format."
-                raise ConfigurationError(errmsg)
+        config_info = self._decrypt_if_encrypted(config_info, key=key, keyphrase=keyphrase)
 
         return config_info
 
@@ -188,15 +176,31 @@ class ConfigurationLoader:
             errmsg = "The 'load_configuration' method should be called with either 'key' or 'keyphrase' but not both."
             raise SemanticError(errmsg)
 
-        if keyphrase is not None:
-            key = generate_fernet_key(keyphrase)
-
         config_info = None
         config_format = None
         config_uri = None
 
         for src in self._sources:
-            config_format, config_info = src.try_load_configuration(config_name, self._credentials)
+            try:
+                config_format, config_info = src.try_load_configuration(config_name, self._credentials)
+            except ConfigurationSourceError as srcerr:
+                # The caller decides whether a failing source may be skipped (allow_fallback), by default
+                # a source that cannot answer ends the search instead of silently using a later source.
+                if not self._allow_fallback:
+                    errmsg_list = [
+                        f"Configuration source failed while loading configuration name='{config_name}'.",
+                        f"    SOURCE: {src.uri}",
+                        f"    ERROR: {srcerr}",
+                        "Pass 'allow_fallback=True' to the ConfigurationLoader to continue with the next source instead.",
+                    ]
+                    errmsg = os.linesep.join(errmsg_list)
+                    raise ConfigurationError(errmsg) from srcerr
+
+                logger.warning("Configuration source uri=%r failed, trying the next source (allow_fallback=True). error=%s",
+                               src.uri, srcerr)
+                config_info = None
+                continue
+
             if config_info is not None:
                 config_uri = f"{src.uri}/{config_name}"
                 break
@@ -213,26 +217,7 @@ class ConfigurationLoader:
             errmsg = os.linesep.join(errmsg_list)
             raise ConfigurationError(errmsg)
 
-        if "encrypted_content" in config_info:
-
-            if "format" in config_info:
-                config_format = config_info["format"]
-
-            if key is None:
-                errmsg = "Encrypted configuration content found but no key or keyphrase was provided."
-                raise ConfigurationError(errmsg)
-
-            encrypted_content = config_info["encrypted_content"]
-
-            plain_content = decrypt_content(key, encrypted_content)
-
-            if config_format == ConfigurationFormat.YAML:
-                config_info = yaml.safe_load(plain_content)
-            elif config_format == ConfigurationFormat.JSON:
-                config_info = json.loads(plain_content)
-            else:
-                errmsg = "UnExpected error parsing decrypted configuration content.  Un-supported format."
-                raise ConfigurationError(errmsg)
+        config_info = self._decrypt_if_encrypted(config_info, key=key, keyphrase=keyphrase)
 
         return config_uri, config_info
 
@@ -261,11 +246,44 @@ class ConfigurationLoader:
         return rtnval
 
 
+    def _decrypt_if_encrypted(self, config_info: dict, key: Optional[str] = None, keyphrase: Optional[str] = None) -> dict:
+        """
+            Decrypts a configuration document when it is an encrypted configuration (version 1.0 or 2.0),
+            otherwise returns it unchanged.  The key of a version 2.0 document is derived per document from
+            the keyphrase and the salt stored in the document.
+
+            :param config_info: The configuration document that was loaded.
+            :param key: An optional key to use for version 1.0 encrypted configurations.
+            :param keyphrase: An optional phrase to use for deriving the decryption key.
+
+            :returns: The decrypted configuration or ``config_info``.
+        """
+
+        if isinstance(config_info, dict) and "encrypted_content" in config_info:
+
+            config_format = None
+            if "format" in config_info:
+                config_format = config_info["format"]
+
+            plain_content = decrypt_configuration_document(config_info, key=key, keyphrase=keyphrase)
+
+            if config_format == ConfigurationFormat.YAML:
+                config_info = yaml.safe_load(plain_content)
+                if config_info is None:
+                    config_info = {}
+            elif config_format == ConfigurationFormat.JSON:
+                config_info = json.loads(plain_content)
+            else:
+                errmsg = "UnExpected error parsing decrypted configuration content.  Un-supported format."
+                raise ConfigurationError(errmsg)
+
+        return config_info
+
     def _initialize(self):
 
         for uri in self._source_uris:
-            if uri.startswith(CouchDBSource.scheme):
-                src = CouchDBSource.parse(uri)
+            if uri.startswith(f"{CouchDBSource.scheme}://"):
+                src = CouchDBSource.parse(uri, verify_certificate=self._verify_certificate)
 
                 if src is None:
                     errmsg = f"CouchDBSource encountered an error parsing configuration source uri='{uri}'"
@@ -273,7 +291,7 @@ class ConfigurationLoader:
 
                 self._sources.append(src)
 
-            elif uri.startswith(MongoDBSource.scheme):
+            elif uri.startswith(f"{MongoDBSource.scheme}://"):
                 src = MongoDBSource.parse(uri, verify_certificate=self._verify_certificate)
                 
                 if src is None:
@@ -282,8 +300,8 @@ class ConfigurationLoader:
                 
                 self._sources.append(src)
 
-            elif uri.startswith(HttpSource.scheme) or uri.startswith(HttpSource.secure_scheme):
-                src = HttpSource.parse(uri)
+            elif uri.startswith(f"{HttpSource.scheme}://") or uri.startswith(f"{HttpSource.secure_scheme}://"):
+                src = HttpSource.parse(uri, verify_certificate=self._verify_certificate, timeout=self._timeout)
                 
                 if src is None:
                     errmsg = f"HttpSource encountered an error parsing configuration source uri='{uri}'"

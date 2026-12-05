@@ -22,6 +22,9 @@ from ccai.errors.exceptions import ConfigurationError
 
 from ccai.configuration.schemas.cloudprovisioningconfigschema import (
     CloudVenueOverrides,
+    _normalise_tag_list,
+    _require_dict,
+    _require_list,
 )
 
 
@@ -485,12 +488,17 @@ def _parse_workload_venues(*, data: Optional[list],
                 f"reference any declared cloud venue."
             )
             continue
+        tags = _normalise_tag_list(
+            raw=entry.get("tags"), path=f"{path}.tags", err_lines=err_lines
+        )
+        if tags is None:
+            continue
         spec = WorkloadVenueSpec(
             name=entry["name"],
             kind=kind,
             credential_ref=cred_ref,
             cloud_provisioner_ref=cloud_ref,
-            tags=list(entry.get("tags", [])),
+            tags=tags,
         )
         rtnval.append(spec)
     return rtnval
@@ -606,13 +614,21 @@ def _parse_node_pools(*, raw: Any, path: str,
             err_lines=err_lines,
             accelerator_catalog=accelerator_catalog,
         )
+        taints = _require_list(
+            raw=entry.get("taints"), path=f"{item_path}.taints", err_lines=err_lines
+        )
+        labels = _require_dict(
+            raw=entry.get("labels"), path=f"{item_path}.labels", err_lines=err_lines
+        )
+        if taints is None or labels is None:
+            continue
         pool = WorkloadNodePoolSpec(
             name=entry["name"],
             count=count,
             size=entry["size"],
             accelerators=accelerators,
-            taints=list(entry.get("taints", [])),
-            labels=dict(entry.get("labels", {})),
+            taints=taints,
+            labels=labels,
         )
         rtnval.append(pool)
     return rtnval
@@ -701,16 +717,27 @@ def _parse_workload_jobs(*, data: Optional[list],
             known_fs=known_fs,
             err_lines=err_lines,
         )
+        command = _require_list(
+            raw=entry.get("command"), path=f"{path}.command", err_lines=err_lines
+        )
+        resources = _require_dict(
+            raw=entry.get("resources"), path=f"{path}.resources", err_lines=err_lines
+        )
+        env = _require_dict(
+            raw=entry.get("env"), path=f"{path}.env", err_lines=err_lines
+        )
+        if command is None or resources is None or env is None:
+            continue
         spec = WorkloadJobSpec(
             name=entry["name"],
             venue=venue_name,
             image=entry["image"],
-            command=list(entry.get("command", [])),
-            resources=dict(entry.get("resources", {})),
+            command=command,
+            resources=resources,
             accelerators=accelerators,
             replicas=replicas,
             restart_policy=policy,
-            env=dict(entry.get("env", {})),
+            env=env,
             shared_fs_mounts=mounts,
         )
         rtnval.append(spec)
@@ -839,16 +866,30 @@ def _parse_workload_services(*, data: Optional[list],
             path=f"{path}.accelerators",
             err_lines=err_lines,
         )
+        command = _require_list(
+            raw=entry.get("command"), path=f"{path}.command", err_lines=err_lines
+        )
+        resources = _require_dict(
+            raw=entry.get("resources"), path=f"{path}.resources", err_lines=err_lines
+        )
+        ports = _require_list(
+            raw=entry.get("ports"), path=f"{path}.ports", err_lines=err_lines
+        )
+        env = _require_dict(
+            raw=entry.get("env"), path=f"{path}.env", err_lines=err_lines
+        )
+        if command is None or resources is None or ports is None or env is None:
+            continue
         spec = WorkloadServiceSpec(
             name=entry["name"],
             venue=venue_name,
             image=entry["image"],
-            command=list(entry.get("command", [])),
-            resources=dict(entry.get("resources", {})),
+            command=command,
+            resources=resources,
             accelerators=accelerators,
             replicas=replicas,
-            ports=list(entry.get("ports", [])),
-            env=dict(entry.get("env", {})),
+            ports=ports,
+            env=env,
             exposure=exposure,
         )
         rtnval.append(spec)
